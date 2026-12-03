@@ -96,11 +96,18 @@ def advisor_policy(
                 "Action": [
                     "ssm:GetParameter",
                 ],
-                "Resource": parameter_arn(
-                    settings.region,
-                    account_id,
-                    settings.gemini_param_name,
-                ),
+                "Resource": [
+                    parameter_arn(
+                        settings.region,
+                        account_id,
+                        settings.gemini_param_name,
+                    ),
+                    parameter_arn(
+                        settings.region,
+                        account_id,
+                        settings.openrouter_param_name,
+                    ),
+                ],
             },
             {
                 "Effect": "Allow",
@@ -164,6 +171,9 @@ def build_advisor_user_data(
             "WEATHER_URL": weather_url,
             "GEMINI_KEY_PARAM": settings.gemini_param_name,
             "GEMINI_MODEL": settings.gemini_model,
+            "OPENROUTER_KEY_PARAM": settings.openrouter_param_name,
+            "OPENROUTER_MODEL_A": settings.openrouter_model_a,
+            "OPENROUTER_MODEL_B": settings.openrouter_model_b,
             "KEY_CACHE_SECONDS": settings.key_cache_seconds,
             "ADVISOR_TABLE": settings.advisor_table,
             "REPORT_TTL_SECONDS": settings.report_ttl_seconds,
@@ -172,6 +182,9 @@ def build_advisor_user_data(
             "SNS_TOPIC_ARN": topic_arn,
         },
     )
+
+
+from .final_boot import pack_ec2_user_data
 
 
 def launch_template_data(
@@ -191,7 +204,7 @@ def launch_template_data(
             "Name": profile_name
         },
         "UserData": base64.b64encode(
-            user_data.encode("utf-8")
+            pack_ec2_user_data(user_data)
         ).decode("ascii"),
         "TagSpecifications": [
             {

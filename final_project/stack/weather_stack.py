@@ -51,6 +51,32 @@ def ensure_gemini_parameter(
     )
 
 
+def ensure_openrouter_parameter(
+    ssm,
+    settings: Settings,
+    value: str | None = None,
+) -> None:
+    """Ensure the OpenRouter API key exists as an SSM SecureString."""
+    try:
+        ssm.get_parameter(Name=settings.openrouter_param_name)
+        return
+    except ClientError as exc:
+        if error_code(exc) != "ParameterNotFound":
+            raise
+
+    if not value:
+        raise RuntimeError(
+            "OpenRouter API key parameter does not exist."
+        )
+
+    ssm.put_parameter(
+        Name=settings.openrouter_param_name,
+        Type="SecureString",
+        Value=value,
+        Overwrite=False,
+    )
+
+
 def ensure_role_and_profile(
     iam,
     role_name: str,

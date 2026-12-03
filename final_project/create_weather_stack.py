@@ -9,6 +9,7 @@ from stack.clients import AwsClients
 from stack.config import Settings
 from stack.final_resources import error_code
 from stack.final_stack import create_final_stack
+from stack.weather_stack import ensure_openrouter_parameter
 
 
 def main() -> None:
@@ -16,6 +17,7 @@ def main() -> None:
     clients = AwsClients.create(settings.region)
 
     gemini_key = None
+    openrouter_key = None
 
     try:
         clients.ssm.get_parameter(
@@ -33,6 +35,29 @@ def main() -> None:
             raise RuntimeError(
                 "Gemini API key cannot be empty."
             )
+
+    try:
+        clients.ssm.get_parameter(
+            Name=settings.openrouter_param_name
+        )
+    except ClientError as exc:
+        if error_code(exc) != "ParameterNotFound":
+            raise
+
+        openrouter_key = getpass(
+            "OpenRouter API key: "
+        ).strip()
+
+        if not openrouter_key:
+            raise RuntimeError(
+                "OpenRouter API key cannot be empty."
+            )
+
+    ensure_openrouter_parameter(
+        clients.ssm,
+        settings,
+        openrouter_key,
+    )
 
     print("Creating final Weather Advisor stack...")
 

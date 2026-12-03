@@ -1222,23 +1222,29 @@ async function buildFacts(
     };
   }
 
-  const openMeteo =
-    await getOpenMeteo(
-      location.latitude,
-      location.longitude
-    );
+  let openMeteo = null;
 
-  if (
-    !openMeteo ||
-    !openMeteo.timezone
-  ) {
-    throw new UpstreamError(
-      'open_meteo'
+  try {
+    openMeteo =
+      await getOpenMeteo(
+        location.latitude,
+        location.longitude
+      );
+  } catch (err) {
+    log(
+      'open_meteo_fallback',
+      {
+        zip,
+        message: err.message,
+      }
     );
   }
 
   const timeZone =
-    openMeteo.timezone;
+    openMeteo &&
+    openMeteo.timezone
+      ? openMeteo.timezone
+      : 'America/Chicago';
 
   const today =
     todayInZone(
@@ -1291,9 +1297,11 @@ async function buildFacts(
   }
 
   const openRecords =
-    openMeteoRecords(
-      openMeteo
-    );
+    openMeteo
+      ? openMeteoRecords(
+          openMeteo
+        )
+      : [];
 
   const morning =
     buildPeriodFacts(

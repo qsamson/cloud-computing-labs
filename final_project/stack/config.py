@@ -62,6 +62,9 @@ class Settings:
 
     gemini_param_name: str
     gemini_model: str
+    openrouter_param_name: str
+    openrouter_model_a: str
+    openrouter_model_b: str
     key_cache_seconds: int
     contact_email: str
     facts_table: str
@@ -173,6 +176,9 @@ class Settings:
             cache_seconds=int(v["CACHE_SECONDS"]),
             gemini_param_name=v["GEMINI_PARAM_NAME"],
             gemini_model=v["GEMINI_MODEL"],
+            openrouter_param_name=v.get("OPENROUTER_PARAM_NAME", "/itmo-544/openrouter-api-key"),
+            openrouter_model_a=v.get("OPENROUTER_MODEL_A", "deepseek/deepseek-v4.1-flash-1017"),
+            openrouter_model_b=v.get("OPENROUTER_MODEL_B", "anthropic/claude-haiku-5.5"),
             key_cache_seconds=int(v["KEY_CACHE_SECONDS"]),
             contact_email=v["CONTACT_EMAIL"],
             facts_table=v["FACTS_TABLE"],

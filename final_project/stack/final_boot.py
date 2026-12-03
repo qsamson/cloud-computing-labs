@@ -30,7 +30,7 @@ After=network-online.target
 [Service]
 EnvironmentFile=/opt/app/app.env
 WorkingDirectory=/opt/app
-ExecStart=/usr/bin/node /opt/app/app.js
+ExecStart=/usr/bin/node-22 /opt/app/app.js
 Restart=always
 User=ec2-user
 
@@ -38,7 +38,7 @@ User=ec2-user
 WantedBy=multi-user.target
 """
 
-    return f'''#!/usr/bin/env python3
+    script = f'''#!/usr/bin/env python3
 import base64
 import gzip
 from pathlib import Path
@@ -50,7 +50,7 @@ def unpack(value):
 def run(args, cwd=None):
     subprocess.run(args, cwd=cwd, check=True)
 
-run(["dnf", "install", "-y", "nodejs"])
+run(["dnf", "install", "-y", "nodejs22", "nodejs22-npm"])
 
 Path("/opt/app").mkdir(parents=True, exist_ok=True)
 
@@ -70,9 +70,19 @@ Path("/etc/systemd/system/{service_name}.service").write_bytes(
     unpack("{_pack(unit)}")
 )
 
-run(["npm", "install", "--omit=dev"], cwd="/opt/app")
+run(["npm-22", "install", "--omit=dev"], cwd="/opt/app")
 run(["chown", "-R", "ec2-user:ec2-user", "/opt/app"])
 run(["systemctl", "daemon-reload"])
 run(["systemctl", "enable", "{service_name}.service"])
 run(["systemctl", "restart", "{service_name}.service"])
 '''
+
+    return script
+
+
+def pack_ec2_user_data(script: str) -> bytes:
+    """Compress large EC2 user-data payloads for cloud-init."""
+    raw = script.encode("utf-8")
+    if len(raw) >= 16 * 1024:
+        return gzip.compress(raw, compresslevel=9, mtime=0)
+    return raw

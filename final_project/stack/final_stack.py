@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .config import Settings
+from .final_boot import pack_ec2_user_data
 from .database import find_default_vpc, find_subnet
 from .final_resources import ensure_table, delete_table, ensure_topic, delete_topic
 from .weather import (
@@ -192,12 +193,12 @@ def create_final_stack(
         advisor_pkg,
     )
 
-    if len(weather_ud.encode("utf-8")) >= 16 * 1024:
+    if len(pack_ec2_user_data(weather_ud)) >= 16 * 1024:
         raise RuntimeError(
             "Weather user-data exceeds EC2 16 KB limit."
         )
 
-    if len(advisor_ud.encode("utf-8")) >= 16 * 1024:
+    if len(pack_ec2_user_data(advisor_ud)) >= 16 * 1024:
         raise RuntimeError(
             "Advisor user-data exceeds EC2 16 KB limit."
         )

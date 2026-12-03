@@ -55,6 +55,21 @@ const GEMINI_KEY_PARAM =
   process.env.GEMINI_KEY_PARAM ||
   '/itmo-444-544/gemini-api-key';
 
+const OPENROUTER_KEY_PARAM =
+  process.env.OPENROUTER_KEY_PARAM ||
+  '/itmo-544/openrouter-api-key';
+
+const OPENROUTER_MODEL_A =
+  process.env.OPENROUTER_MODEL_A ||
+  'deepseek/deepseek-v4.1-flash-1017';
+
+const OPENROUTER_MODEL_B =
+  process.env.OPENROUTER_MODEL_B ||
+  'anthropic/claude-haiku-5.5';
+
+const OPENROUTER_API_BASE =
+  'https://openrouter.ai/api/v1';
+
 const KEY_CACHE_SECONDS =
   Number(
     process.env.KEY_CACHE_SECONDS ||
@@ -76,6 +91,9 @@ const DAILY_GEMINI_CAP =
     process.env.DAILY_GEMINI_CAP ||
     100
   );
+
+const DAILY_COMPARISON_CAP =
+  Number(process.env.DAILY_COMPARISON_CAP || 20);
 
 const SNS_TOPIC_ARN =
   process.env.SNS_TOPIC_ARN ||
@@ -110,6 +128,11 @@ const ddb =
 
 
 let cachedKey = {
+  value: null,
+  at: 0,
+};
+
+let cachedOpenRouterKey = {
   value: null,
   at: 0,
 };
@@ -337,6 +360,33 @@ async function getApiKey() {
 }
 
 
+async function getOpenRouterKey() {
+  if (
+    cachedOpenRouterKey.value &&
+    Date.now() -
+      cachedOpenRouterKey.at <
+      KEY_CACHE_SECONDS * 1000
+  ) {
+    return cachedOpenRouterKey.value;
+  }
+
+  const result =
+    await ssm.send(
+      new GetParameterCommand({
+        Name: OPENROUTER_KEY_PARAM,
+        WithDecryption: true,
+      })
+    );
+
+  cachedOpenRouterKey = {
+    value: result.Parameter.Value,
+    at: Date.now(),
+  };
+
+  return cachedOpenRouterKey.value;
+}
+
+
 async function getSavedReport(
   key
 ) {
@@ -438,13 +488,15 @@ function utcDay() {
 }
 
 
-async function reserveGeminiCall() {
+async function reserveGeminiCall(
+  counterPrefix = 'gemini-counter#',
+  dailyCap = DAILY_GEMINI_CAP
+) {
   const today =
     utcDay();
 
   const key =
-    'gemini-counter#' +
-    today;
+    counterPrefix + today;
 
   const tomorrow =
     Math.floor(
@@ -484,7 +536,7 @@ async function reserveGeminiCall() {
               1,
 
             ':cap':
-              DAILY_GEMINI_CAP,
+              dailyCap,
 
             ':ttl':
               tomorrow,
@@ -670,7 +722,8 @@ function validateAdvice(
 
 async function askGemini(
   weather,
-  clothingCategory
+  clothingCategory,
+  timeoutMs = 25000
 ) {
   const reservation =
     await reserveGeminiCall();
@@ -749,9 +802,7 @@ async function askGemini(
           }),
 
         signal:
-          AbortSignal.timeout(
-            15000
-          ),
+          AbortSignal.timeout(timeoutMs),
       }
     );
 
@@ -1081,6 +1132,623 @@ async function fetchWeather(
     body:
       body,
   };
+}
+
+
+function parseModelJson(text) {
+  let cleaned =
+    String(text || '').trim();
+
+  cleaned = cleaned
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '');
+
+  return JSON.parse(cleaned);
+}
+
+
+function evaluateModelAdvice(
+  advice,
+  latencyMs
+) {
+  const texts = [];
+  const periods = [
+    'morning',
+    'night',
+  ];
+  const fields = [
+    'road',
+    'dressing',
+    'accessories',
+  ];
+
+  for (const period of periods) {
+    for (const field of fields) {
+      if (
+        advice &&
+        advice[period] &&
+        typeof advice[period][field] ===
+          'string' &&
+        advice[period][field].trim()
+      ) {
+        texts.push(
+          advice[period][field].trim()
+        );
+      }
+    }
+  }
+
+  const combined =
+    texts.join(' ');
+
+  const numericMatches =
+    combined.match(
+      /\b\d+(?:\.\d+)?\b/g
+    ) || [];
+
+  const schemaOk =
+    validateAdvice(advice);
+
+  const completeness =
+    texts.length;
+
+  let score = 0;
+
+  if (schemaOk) {
+    score += 40;
+  }
+
+  score +=
+    Math.min(
+      completeness,
+      6
+    ) * 5;
+
+  score +=
+    numericMatches.length === 0
+      ? 20
+      : Math.max(
+          0,
+          20 -
+            numericMatches.length *
+              5
+        );
+
+  if (
+    latencyMs > 0 &&
+    latencyMs < 15000
+  ) {
+    score += 10;
+  }
+
+  return {
+    schema_ok:
+      schemaOk,
+
+    completeness:
+      completeness,
+
+    numeric_claims:
+      numericMatches.length,
+
+    score:
+      Math.min(
+        100,
+        score
+      ),
+  };
+}
+
+
+async function askOpenRouter(
+  model,
+  weather,
+  clothingCategory
+) {
+  const key =
+    await getOpenRouterKey();
+
+  const started =
+    Date.now();
+
+  const response =
+    await fetch(
+      OPENROUTER_API_BASE +
+        '/chat/completions',
+      {
+        method: 'POST',
+
+        headers: {
+          'Content-Type':
+            'application/json',
+
+          Authorization:
+            'Bearer ' + key,
+
+          'HTTP-Referer':
+            'https://illinoistech.edu',
+
+          'X-Title':
+            'ITMO 544 Weather Advisor Benchmark',
+        },
+
+        body:
+          JSON.stringify({
+            model:
+              model,
+
+            messages: [
+              {
+                role:
+                  'system',
+
+                content:
+                  SYSTEM_PROMPT,
+              },
+              {
+                role:
+                  'user',
+
+                content:
+                  buildPrompt(
+                    weather,
+                    clothingCategory
+                  ),
+              },
+            ],
+
+            temperature:
+              0.2,
+
+            max_tokens:
+              1200,
+
+            response_format: {
+              type: 'json_object',
+            },
+
+            usage: {
+              include:
+                true,
+            },
+          }),
+
+        signal:
+          AbortSignal.timeout(
+            30000
+          ),
+      }
+    );
+
+  const rawBody =
+    await response.text();
+
+  const latencyMs =
+    Date.now() -
+    started;
+
+  if (!response.ok) {
+    const err =
+      new Error(
+        'OpenRouter request failed'
+      );
+
+    err.status =
+      response.status;
+
+    err.reason =
+      rawBody.slice(
+        0,
+        300
+      );
+
+    throw err;
+  }
+
+  const payload =
+    JSON.parse(rawBody);
+
+  const choices =
+    payload.choices || [];
+
+  const first =
+    choices[0] || {};
+
+  const message =
+    first.message || {};
+
+  const content =
+    String(
+      message.content || ''
+    );
+
+  const advice =
+    parseModelJson(
+      content
+    );
+
+  const usage =
+    payload.usage || {};
+
+  return {
+    advice:
+      advice,
+
+    raw:
+      content,
+
+    latency_ms:
+      latencyMs,
+
+    tokens:
+      Number(
+        usage.total_tokens || 0
+      ),
+
+    cost:
+      typeof usage.cost ===
+        'number'
+        ? usage.cost
+        : null,
+
+    provider:
+      payload.provider ||
+      'OpenRouter',
+
+    served_model:
+      payload.model ||
+      model,
+  };
+}
+
+
+async function benchmarkGemini(
+  weather,
+  clothingCategory
+) {
+  const started =
+    Date.now();
+
+  try {
+    const advice =
+      await askGemini(
+        weather,
+        clothingCategory,
+        55000
+      );
+
+    const latencyMs =
+      Date.now() -
+      started;
+
+    return {
+      label:
+        'Gemini',
+
+      model:
+        GEMINI_MODEL,
+
+      advice:
+        advice,
+
+      raw:
+        JSON.stringify(
+          advice,
+          null,
+          2
+        ),
+
+      latency_ms:
+        latencyMs,
+
+      tokens:
+        null,
+
+      cost:
+        null,
+
+      provider:
+        'Google',
+
+      error:
+        null,
+
+      evaluation:
+        evaluateModelAdvice(
+          advice,
+          latencyMs
+        ),
+    };
+  } catch (err) {
+    return {
+      label:
+        'Gemini',
+
+      model:
+        GEMINI_MODEL,
+
+      advice:
+        null,
+
+      raw:
+        '',
+
+      latency_ms:
+        Date.now() -
+        started,
+
+      tokens:
+        null,
+
+      cost:
+        null,
+
+      provider:
+        'Google',
+
+      error:
+        err.reason ||
+        err.message,
+
+      evaluation: {
+        schema_ok:
+          false,
+        completeness:
+          0,
+        numeric_claims:
+          0,
+        score:
+          0,
+      },
+    };
+  }
+}
+
+
+async function benchmarkOpenRouter(
+  label,
+  model,
+  weather,
+  clothingCategory
+) {
+  const started =
+    Date.now();
+
+  try {
+    const result =
+      await askOpenRouter(
+        model,
+        weather,
+        clothingCategory
+      );
+
+    return {
+      label:
+        label,
+
+      model:
+        result.served_model,
+
+      advice:
+        result.advice,
+
+      raw:
+        result.raw,
+
+      latency_ms:
+        result.latency_ms,
+
+      tokens:
+        result.tokens,
+
+      cost:
+        result.cost,
+
+      provider:
+        result.provider,
+
+      error:
+        null,
+
+      evaluation:
+        evaluateModelAdvice(
+          result.advice,
+          result.latency_ms
+        ),
+    };
+  } catch (err) {
+    return {
+      label:
+        label,
+
+      model:
+        model,
+
+      advice:
+        null,
+
+      raw:
+        '',
+
+      latency_ms:
+        Date.now() -
+        started,
+
+      tokens:
+        null,
+
+      cost:
+        null,
+
+      provider:
+        'OpenRouter',
+
+      error:
+        err.reason ||
+        err.message,
+
+      evaluation: {
+        schema_ok:
+          false,
+        completeness:
+          0,
+        numeric_claims:
+          0,
+        score:
+          0,
+      },
+    };
+  }
+}
+
+
+function comparisonPage(
+  report,
+  results
+) {
+  const rows =
+    results.map(
+      function (r) {
+        const cost =
+          typeof r.cost ===
+            'number'
+            ? '$' +
+              r.cost.toFixed(
+                6
+              )
+            : 'n/a';
+
+        return `
+<tr>
+<td><strong>${escapeHtml(r.label)}</strong></td>
+<td>${r.evaluation.schema_ok ? 'PASS' : 'FAIL'}</td>
+<td>${r.evaluation.completeness}/6</td>
+<td>${r.evaluation.numeric_claims}</td>
+<td>${r.latency_ms} ms</td>
+<td>${r.tokens === null ? 'n/a' : r.tokens}</td>
+<td>${cost}</td>
+<td><strong>${r.evaluation.score}/100</strong></td>
+</tr>`;
+      }
+    )
+    .join('');
+
+  const cards =
+    results.map(
+      function (r) {
+        const score =
+          Math.max(
+            0,
+            Math.min(
+              100,
+              r.evaluation.score
+            )
+          );
+
+        let adviceHtml = '';
+
+        if (r.error) {
+          adviceHtml =
+            `<p><strong>Model error:</strong> ${escapeHtml(r.error)}</p>`;
+        } else {
+          adviceHtml = `
+<h4>Morning</h4>
+<p><strong>Road:</strong> ${escapeHtml(r.advice.morning.road)}</p>
+<p><strong>Dressing:</strong> ${escapeHtml(r.advice.morning.dressing)}</p>
+<p><strong>Accessories:</strong> ${escapeHtml(r.advice.morning.accessories)}</p>
+
+<h4>Night</h4>
+<p><strong>Road:</strong> ${escapeHtml(r.advice.night.road)}</p>
+<p><strong>Dressing:</strong> ${escapeHtml(r.advice.night.dressing)}</p>
+<p><strong>Accessories:</strong> ${escapeHtml(r.advice.night.accessories)}</p>`;
+        }
+
+        return `
+<div style="border:1px solid #d0d7de;border-radius:12px;padding:16px;margin:14px 0;">
+<h3>${escapeHtml(r.label)}</h3>
+<p><small>${escapeHtml(r.model)}</small></p>
+
+<div style="background:#e5e7eb;height:18px;border-radius:9px;overflow:hidden;">
+<div style="width:${score}%;height:18px;background:#2563eb;"></div>
+</div>
+
+<p>
+<strong>Benchmark score: ${score}/100</strong>
+&nbsp; | &nbsp;
+Latency: ${r.latency_ms} ms
+</p>
+
+${adviceHtml}
+
+<details>
+<summary>View raw model response</summary>
+<pre style="white-space:pre-wrap;overflow:auto;">${escapeHtml(r.raw || r.error || '')}</pre>
+</details>
+</div>`;
+      }
+    )
+    .join('');
+
+  const body = `
+<h1>Experimental AI Model Comparison</h1>
+
+<p>
+<strong>${escapeHtml(report.weather.city)},
+${escapeHtml(report.weather.state)}
+${escapeHtml(report.zip)}</strong>
+<br>
+Date: ${escapeHtml(report.date)}
+</p>
+
+<p class="notice">
+All three models receive the same normalized weather facts,
+the same clothing category, the same system instructions,
+temperature 0.2, and the same required Morning/Night JSON structure.
+Weather measurements are not generated by any model.
+</p>
+
+<h2>Evaluation Summary</h2>
+
+<table>
+<thead>
+<tr>
+<th>Model</th>
+<th>Schema</th>
+<th>Fields</th>
+<th>Unsupported numbers</th>
+<th>Latency</th>
+<th>Tokens</th>
+<th>API cost</th>
+<th>Score</th>
+</tr>
+</thead>
+<tbody>
+${rows}
+</tbody>
+</table>
+
+<p>
+<strong>Scoring:</strong>
+40 points for valid schema,
+30 for six complete advice fields,
+20 for avoiding numeric claims prohibited by the prompt,
+and 10 for responding within the 15-second scoring threshold.
+</p>
+
+<h2>Actual Model Outputs</h2>
+
+${cards}
+
+<p>
+<a href="/">Create another Weather Advisor report</a>
+</p>
+`;
+
+  return page(
+    'AI Model Comparison',
+    body
+  );
 }
 
 
@@ -2136,6 +2804,20 @@ Email this report to ${escapeHtml(input.email)}
 </button>
 </form>
 
+<form
+  method="POST"
+  action="/compare-models"
+  style="margin-top:14px;"
+>
+<input type="hidden" name="zip" value="${escapeHtml(report.zip)}">
+<input type="hidden" name="date" value="${escapeHtml(report.date)}">
+<input type="hidden" name="gender" value="${escapeHtml(report.gender)}">
+
+<button type="submit">
+🧪 Compare AI Models
+</button>
+</form>
+
 <p>
 <a href="/">
 Create another report
@@ -2163,6 +2845,132 @@ Create another report
         .send(
           homePage(
             'The report service is temporarily unavailable. Please try again.'
+          )
+        );
+    }
+  }
+);
+
+
+app.post(
+  '/compare-models',
+  async function (
+    req,
+    res
+  ) {
+    try {
+      const zip =
+        String(
+          req.body.zip || ''
+        );
+
+      const date =
+        String(
+          req.body.date || ''
+        );
+
+      const gender =
+        String(
+          req.body.gender || ''
+        );
+
+      if (
+        !GENDERS[gender]
+      ) {
+        return res
+          .status(400)
+          .send(
+            page(
+              'Invalid comparison',
+              '<h1>Invalid comparison request</h1>'
+            )
+          );
+      }
+
+      const key =
+        reportKey(
+          zip,
+          date,
+          gender
+        );
+
+      const report =
+        await getSavedReport(
+          key
+        );
+
+      if (!report) {
+        return res
+          .status(410)
+          .send(
+            page(
+              'Report expired',
+              '<h1>Report expired</h1><p>Please create a new report first.</p>'
+            )
+          );
+      }
+
+      const category =
+        GENDERS[gender];
+
+      const comparisonReservation =
+        await reserveGeminiCall(
+          'comparison-counter#',
+          DAILY_COMPARISON_CAP
+        );
+
+      if (!comparisonReservation.allowed) {
+        return res.status(429).send(
+          page(
+            'Comparison limit reached',
+            '<h1>Comparison temporarily unavailable</h1><p>The comparison limit has been reached or the usage counter is unavailable. Please try again later.</p><p><a href="/">Return to Weather Advisor</a></p>'
+          )
+        );
+      }
+
+      const results =
+        await Promise.all([
+          benchmarkGemini(
+            report.weather,
+            category
+          ),
+
+          benchmarkOpenRouter(
+            'DeepSeek',
+            OPENROUTER_MODEL_A,
+            report.weather,
+            category
+          ),
+
+          benchmarkOpenRouter(
+            'Claude Haiku',
+            OPENROUTER_MODEL_B,
+            report.weather,
+            category
+          ),
+        ]);
+
+      return res.send(
+        comparisonPage(
+          report,
+          results
+        )
+      );
+    } catch (err) {
+      log(
+        'comparison_error',
+        {
+          message:
+            err.message,
+        }
+      );
+
+      return res
+        .status(503)
+        .send(
+          page(
+            'Comparison unavailable',
+            '<h1>Model comparison temporarily unavailable</h1>'
           )
         );
     }
